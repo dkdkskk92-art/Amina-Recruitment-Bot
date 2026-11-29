@@ -27,6 +27,8 @@ class User(Base):
     registered_at: Mapped[object] = mapped_column(DateTime(timezone=True), server_default=func.now())
     avatar_file_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     avatar_type: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    aura_balance: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    last_farm_at: Mapped[object | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 class Chat(Base):
     __tablename__ = "chats"
