@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import random
 import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -42,9 +43,10 @@ COMMANDS = {
     19: ("Репорт", "репорт", 0),
     20: ("Настройка репортов", "+репорты из чата", 4),
     21: ("ID чата", "ид чата", 0),
+    22: ("Фармить", "фармить", 0),
 }
 COMMAND_TRIGGERS = sorted(
-    ((meta[1], command_id) for command_id, meta in COMMANDS.items()),
+    [(meta[1], command_id) for command_id, meta in COMMANDS.items()] + [("айзен фармить", 22)],
     key=lambda item: len(item[0]), reverse=True
 )
 
@@ -832,6 +834,8 @@ async def main():
         await conn.run_sync(Base.metadata.create_all)
         await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_file_id VARCHAR(255)"))
         await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_type VARCHAR(10)"))
+        await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS aura_balance INTEGER NOT NULL DEFAULT 0"))
+        await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS last_farm_at TIMESTAMPTZ"))
         await conn.execute(text("ALTER TABLE warnings ADD COLUMN IF NOT EXISTS public_id VARCHAR(40)"))
         await conn.execute(text("ALTER TABLE notes ADD COLUMN IF NOT EXISTS public_id VARCHAR(40)"))
         await conn.execute(text("""
@@ -959,48 +963,99 @@ async def main():
             "репорт": ("Отправить жалобу. Для привязки к нарушителю ответь на его сообщение.", "репорт\\nОписание ситуации"),
             "+репорты из чата": ("Подключить исходную группу к чату администрации.", "+репорты из чата -1001234567890"),
             "ид чата": ("Показать Telegram ID текущей группы.", "ид чата"),
+            "фармить": ("Получить случайную награду от 100 до 300 аур. Повторный фарм доступен через 5 часов.", "фармить или Айзен фармить"),
         }
+        categories = {
+            "👤 Основное": {1, 11, 21},
+            "🛡️ Модерация": {2, 3, 4, 5, 6, 7, 8},
+            "🎖️ Ранги и полномочия": {9, 10},
+            "📝 Заметки": {12, 13, 14, 15},
+            "🔗 Ссылки": {16, 17, 18},
+            "📨 Репорты": {19, 20},
+            "💰 Экономика": {22},
+        }
+        grouped = {name: [] for name in categories}
+        for command_id, (title, trigger, default_rank) in COMMANDS.items():
+            min_rank = access_map.get(command_id, default_rank)
+            if not rank_access_allowed(rank, min_rank):
+                continue
+            description, example = descriptions.get(trigger, ("Выполнить команду.", trigger))
+            for category, ids in categories.items():
+                if command_id in ids:
+                    grouped[category].append((command_id, title, trigger, description, example))
+                    break
+
         lines = [
             "<h1>🦋 Айзен | помощник</h1>",
-            f"<blockquote>Твой ранг: <b>{rank}</b> — {html_decoration.quote(RANKS.get(rank, 'Участник'))}. Ниже показаны команды, доступные твоему рангу с учётом текущих настроек ДК.</blockquote>",
-            "<h3>📚 Доступные команды</h3>",
+            f"<blockquote>Твой ранг: <b>{rank}</b> — {html_decoration.quote(RANKS.get(rank, 'Участник'))}. Здесь собраны команды, доступные тебе с учётом настроек ДК.</blockquote>",
         ]
-        available = []
-        for command_id, (title, trigger, default_rank) in COMMANDS.items():
-            # Устаревшую игровую команду не рекламируем в справке.
-            if trigger == "покормить":
+        for category, entries in grouped.items():
+            if not entries:
                 continue
-            min_rank = access_map.get(command_id, default_rank)
-            if rank_access_allowed(rank, min_rank):
-                description, example = descriptions.get(trigger, ("Выполнить команду.", trigger))
-                available.append((command_id, title, trigger, description, example))
-        if not available:
-            lines.append("<p>Для твоего ранга пока нет доступных команд.</p>")
-        else:
-            for command_id, title, trigger, description, example in available:
+            lines.append(f"<details><summary>{category}</summary>")
+            for command_id, title, trigger, description, example in entries:
                 lines.append(
                     f"<p><b>{html_decoration.quote(title)}</b> · ДК №{command_id}<br>"
                     f"<code>{html_decoration.quote(trigger)}</code> — {html_decoration.quote(description)}<br>"
                     f"Пример: <code>{html_decoration.quote(example)}</code></p>"
                 )
+            lines.append("</details>")
 
-        lines.append("<h3>ℹ️ Общие правила</h3>")
+        lines.append("<details><summary>ℹ️ Общие правила</summary>")
         lines.append(
             "<p>Цель команды указывается ответом на сообщение, через @username или кастомный ID. "
             "Сроки наказаний: секунды, минуты, часы, дни или «навсегда». "
             "Третий активный варн автоматически выдаёт мут на 1 час.</p>"
         )
-        lines.append(
-            "<p><code>мдк</code> — показать доступные тебе команды. "
-            "Настройки ДК: 0 — всем; 1–5 — с указанного ранга и выше; 6 — запрещено всем.</p>"
+        lines.append("<p><code>мдк</code> — показать доступные тебе команды.</p>")
+        if rank >= 1:
+            lines.ap
+
+
+    @dp.message(F.text.regexp(r"(?i)^(?:фармить|айзен\\s+фармить)\\s*$"))
+    async def farm_handler(message: Message):
+        if not message.from_user or message.from_user.is_bot:
+            return
+        now = datetime.now(timezone.utc)
+        async with Session() as session:
+            user = await session.scalar(
+                select(User).where(User.telegram_id == message.from_user.id).with_for_update()
+            )
+            if not user:
+                await message.reply("Не удалось найти твой профиль. Попробуй ещё раз через несколько секунд.")
+                return
+
+            if user.last_farm_at:
+                last_farm = user.last_farm_at
+                if last_farm.tzinfo is None:
+                    last_farm = last_farm.replace(tzinfo=timezone.utc)
+                ready_at = last_farm + timedelta(hours=5)
+                if now < ready_at:
+                    remaining_seconds = int((ready_at - now).total_seconds())
+                    total_minutes = (remaining_seconds + 59) // 60
+                    hours, minutes = divmod(total_minutes, 60)
+                    await message.reply(f"Ты уже фармил, попробуй через {hours}:{minutes:02d}.")
+                    return
+
+            amount = random.randint(100, 300)
+            user.aura_balance = (user.aura_balance or 0) + amount
+            user.last_farm_at = now
+            await session.commit()
+
+        await message.reply(
+            f"Ты нафармил {amount} аур!\\n"
+            "Следующий раз доступен через 5 часов."
         )
+pend("<p>В справке показаны только доступные тебе команды. Смотри синтаксис и пример под названием каждой команды.</p>")
         if rank == 5:
             lines.append(
-                "<p><b>Управление ДК (владелец):</b><br>"
+                "<p><b>Управление ДК:</b><br>"
                 "<code>дк</code> — список номеров и текущих доступов.<br>"
                 "<code>дк 3</code> — посмотреть доступ команды №3.<br>"
-                "<code>дк 3 4</code> — установить доступ с 4 ранга.</p>"
+                "<code>дк 3 4</code> — установить доступ с 4 ранга.<br>"
+                "0 — всем; 1–5 — с указанного ранга и выше; 6 — запрещено всем.</p>"
             )
+        lines.append("</details>")
 
         await message.bot.send_rich_message(
             chat_id=message.chat.id,
