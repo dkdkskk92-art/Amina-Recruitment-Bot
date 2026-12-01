@@ -295,7 +295,7 @@ async def read_member_permissions(bot, chat_id, target_id):
     chat = await bot.get_chat(chat_id)
     defaults = getattr(chat, "permissions", None)
     rights = {
-        field: bool(getattr(defaults, field, True)) if defaults is not None else True
+        field: (getattr(defaults, field, None) is not False) if defaults is not None else True
         for field, _ in MEMBER_RIGHTS
     }
     return rights, member
@@ -355,6 +355,9 @@ async def register_group_features(dp, bot, Session, get_user):
             except Exception:
                 await message.reply("Не удалось получить участника группы. Проверь, что он состоит в этой группе и бот имеет права администратора.")
                 return
+            if member.status in ("left", "kicked"):
+                await message.reply("Этот пользователь сейчас не состоит в группе.")
+                return
             if member.status in ("creator", "administrator"):
                 await message.reply("Нельзя менять ограничения владельца или администратора. Сначала сними с него админку.")
                 return
@@ -388,6 +391,9 @@ async def register_group_features(dp, bot, Session, get_user):
                 return
             try:
                 rights, member = await read_member_permissions(bot, chat_id, target_id)
+                if member.status in ("left", "kicked"):
+                    await query.answer("Пользователь больше не состоит в группе.", show_alert=True)
+                    return
                 if member.status in ("creator", "administrator"):
                     await query.answer("Нельзя ограничивать администратора.", show_alert=True)
                     return
@@ -444,6 +450,9 @@ async def register_group_features(dp, bot, Session, get_user):
             member = await bot.get_chat_member(message.chat.id, target.telegram_id)
         except Exception:
             await message.reply("Не удалось найти участника в этой группе.")
+            return
+        if member.status in ("left", "kicked"):
+            await message.reply("Этот пользователь сейчас не состоит в группе.")
             return
         if member.status == "creator" or target.rank >= 5:
             await message.reply("Нельзя назначить администратором владельца группы или владельца Айзена.")
@@ -538,6 +547,9 @@ async def register_group_features(dp, bot, Session, get_user):
                 return
             try:
                 member = await bot.get_chat_member(chat_id, target_id)
+                if member.status in ("left", "kicked", "creator"):
+                    await query.answer("Нельзя назначить администратором этого пользователя.", show_alert=True)
+                    return
                 rights = read_admin_permissions(member) if member.status == "administrator" else {key: False for key, _ in ADMIN_RIGHTS}
                 rights[field] = not rights[field]
                 await bot.promote_chat_member(chat_id, target_id, **admin_permission_kwargs(rights))
