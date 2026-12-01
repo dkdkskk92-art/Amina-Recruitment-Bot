@@ -1,4 +1,4 @@
-from sqlalchemy import BigInteger, Boolean, DateTime, ForeignKey, Integer, String, Text, func
+from sqlalchemy import BigInteger, Boolean, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, func
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 from config import settings
@@ -35,6 +35,8 @@ class Chat(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     telegram_chat_id: Mapped[int] = mapped_column(BigInteger, unique=True, index=True)
     title: Mapped[str] = mapped_column(String(255), default="")
+    base_title: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    holiday_suffix: Mapped[str | None] = mapped_column(String(64), nullable=True)
     active: Mapped[bool] = mapped_column(Boolean, default=True)
 
 class Warning(Base):
@@ -131,3 +133,13 @@ class CommandAccess(Base):
     __tablename__ = "command_access"
     command_id: Mapped[int] = mapped_column(Integer, primary_key=True)
     min_rank: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+
+
+class ChatAdminGrant(Base):
+    __tablename__ = "chat_admin_grants"
+    __table_args__ = (UniqueConstraint("chat_id", "telegram_user_id", name="uq_chat_admin_grant"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    chat_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    telegram_user_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    custom_title: Mapped[str] = mapped_column(String(16), default="админ")
