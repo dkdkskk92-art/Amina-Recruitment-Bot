@@ -347,6 +347,9 @@ async def register_group_features(dp, bot, Session, get_user):
             if not target:
                 await message.reply("Не удалось найти участника. Используй кастомный ID, @username или ответ на его сообщение.")
                 return
+            if rank <= target.rank:
+                await message.reply("Нельзя менять ограничения участника с равным или более высоким рангом.")
+                return
             try:
                 rights, member = await read_member_permissions(bot, message.chat.id, target.telegram_id)
             except Exception:
@@ -379,6 +382,9 @@ async def register_group_features(dp, bot, Session, get_user):
             target = await session.scalar(select(User).where(User.telegram_id == target_id))
             if not target:
                 await query.answer("Пользователь не найден.", show_alert=True)
+                return
+            if rank <= target.rank:
+                await query.answer("Нельзя управлять участником с равным или более высоким рангом.", show_alert=True)
                 return
             try:
                 rights, member = await read_member_permissions(bot, chat_id, target_id)
@@ -439,8 +445,8 @@ async def register_group_features(dp, bot, Session, get_user):
         except Exception:
             await message.reply("Не удалось найти участника в этой группе.")
             return
-        if member.status == "creator":
-            await message.reply("Владельцу группы нельзя назначить дополнительный тэг администратора.")
+        if member.status == "creator" or target.rank >= 5:
+            await message.reply("Нельзя назначить администратором владельца группы или владельца Айзена.")
             return
         async with Session() as session:
             grant = await session.scalar(select(ChatAdminGrant).where(
@@ -452,6 +458,13 @@ async def register_group_features(dp, bot, Session, get_user):
             else:
                 grant.custom_title = tag
             await session.commit()
+        if member.status == "administrator":
+            try:
+                await bot.set_chat_administrator_custom_title(message.chat.id, target.telegram_id, tag)
+            except Exception:
+                logging.exception("Не удалось обновить тэг администратора %s", target.telegram_id)
+                await message.reply("Права уже есть, но Telegram не разрешил изменить тэг. Проверь права бота.")
+                return
         rights = read_admin_permissions(member) if member.status == "administrator" else {field: False for field, _ in ADMIN_RIGHTS}
         caption = (
             f"🛡 <b>Административные права Telegram</b>\n{user_caption(target)}\n"
@@ -471,6 +484,9 @@ async def register_group_features(dp, bot, Session, get_user):
         target, _ = await parse_admin_command(message, "-тг админ")
         if not target:
             await message.reply("Укажи кастомный ID, @username или ответь на сообщение участника.")
+            return
+        if target.rank >= 5:
+            await message.reply("Нельзя снимать административные права владельца Айзена.")
             return
         try:
             await bot.promote_chat_member(
@@ -516,6 +532,9 @@ async def register_group_features(dp, bot, Session, get_user):
             ))
             if not target or not grant:
                 await query.answer("Настройка администратора не найдена. Повтори команду +тг админ.", show_alert=True)
+                return
+            if target.rank >= 5:
+                await query.answer("Нельзя изменять права владельца Айзена.", show_alert=True)
                 return
             try:
                 member = await bot.get_chat_member(chat_id, target_id)
