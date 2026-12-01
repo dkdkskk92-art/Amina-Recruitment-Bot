@@ -195,8 +195,10 @@ async def update_group_titles(bot, Session, day, holidays):
         chats = (await session.scalars(select(Chat).where(Chat.active.is_(True)))).all()
         for chat in chats:
             base = chat.base_title or chat.title or ""
-            new_title = f"{base} | {suffix}" if suffix else base
-            new_title = new_title[:255]
+            if suffix:
+                new_title = f"{base[:max(1, 128 - len(suffix) - 3)]} | {suffix}"
+            else:
+                new_title = base[:128]
             if not new_title or new_title == chat.title:
                 chat.base_title = base
                 chat.holiday_suffix = suffix or None
