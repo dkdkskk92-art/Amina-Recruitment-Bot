@@ -16,7 +16,8 @@ from sqlalchemy import select, func, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from config import settings
-from database import Base, engine, Session, User, Chat, Warning, Mute, Ban, PunishmentLog, Note, ReportRoute, Report, LinkWhitelist, CommandAccess
+from database import Base, engine, Session, User, Chat, Warning, Mute, Ban, PunishmentLog, Note, ReportRoute, Report, LinkWhitelist, CommandAccess, ChatAdminGrant
+from group_features import register_group_features, holiday_scheduler
 
 RANKS = {0:"Участник", 1:"Модератор I", 2:"Модератор II", 3:"Старший модератор", 4:"Главный модератор", 5:"Владелец"}
 
@@ -44,6 +45,10 @@ COMMANDS = {
     20: ("Настройка репортов", "+репорты из чата", 4),
     21: ("ID чата", "ид чата", 0),
     22: ("Фармить", "фармить", 0),
+    23: ("Праздники", "праздник", 0),
+    24: ("Управление участником", "гк", 4),
+    25: ("Выдать админку Telegram", "+тг админ", 5),
+    26: ("Снять админку Telegram", "-тг админ", 5),
 }
 COMMAND_TRIGGERS = sorted(
     [(meta[1], command_id) for command_id, meta in COMMANDS.items()] + [("айзен фармить", 22)],
@@ -150,9 +155,12 @@ class RegistrationMiddleware(BaseMiddleware):
                 if chat and chat.type in (ChatType.GROUP, ChatType.SUPERGROUP):
                     record = await session.scalar(select(Chat).where(Chat.telegram_chat_id == chat.id))
                     if record is None:
-                        session.add(Chat(telegram_chat_id=chat.id, title=chat.title or ""))
+                        session.add(Chat(telegram_chat_id=chat.id, title=chat.title or "", base_title=chat.title or ""))
                     else:
-                        record.title = chat.title or ""
+                        incoming_title = chat.title or ""
+                        if not record.base_title or incoming_title != record.title:
+                            record.base_title = incoming_title
+                        record.title = incoming_title
                 await session.commit()
         return await handler(event, data)
 
@@ -836,6 +844,9 @@ async def main():
         await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_type VARCHAR(10)"))
         await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS aura_balance INTEGER NOT NULL DEFAULT 0"))
         await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS last_farm_at TIMESTAMPTZ"))
+        await conn.execute(text("ALTER TABLE chats ADD COLUMN IF NOT EXISTS base_title VARCHAR(255)"))
+        await conn.execute(text("ALTER TABLE chats ADD COLUMN IF NOT EXISTS holiday_suffix VARCHAR(64)"))
+        await conn.execute(text("UPDATE chats SET base_title = title WHERE base_title IS NULL"))
         await conn.execute(text("ALTER TABLE warnings ADD COLUMN IF NOT EXISTS public_id VARCHAR(40)"))
         await conn.execute(text("ALTER TABLE notes ADD COLUMN IF NOT EXISTS public_id VARCHAR(40)"))
         await conn.execute(text("""
@@ -868,6 +879,7 @@ async def main():
     dp = Dispatcher()
     dp.message.outer_middleware(RegistrationMiddleware())
     dp.message.outer_middleware(CommandAccessMiddleware())
+    await register_group_features(dp, bot, Session, get_user)
 
     @dp.message(CommandStart())
     async def start(message: Message):
@@ -964,6 +976,10 @@ async def main():
             "+репорты из чата": ("Подключить исходную группу к чату администрации.", "+репорты из чата -1001234567890"),
             "ид чата": ("Показать Telegram ID текущей группы.", "ид чата"),
             "фармить": ("Получить случайную награду от 100 до 300 аур. Повторный фарм доступен через 5 часов.", "фармить или Айзен фармить"),
+            "праздник": ("Показать праздники России и Беларуси на сегодня.", "праздник"),
+            "гк": ("Открыть панель разрешений участника Telegram.", "гк 104 или гк @username или ответом на сообщение"),
+            "+тг админ": ("Открыть панель выдачи административных прав Telegram.", "+тг админ 104 модератор"),
+            "-тг админ": ("Снять административные права Telegram.", "-тг админ 104"),
         }
         categories = {
             "👤 Основное": {1, 11, 21},
@@ -973,6 +989,8 @@ async def main():
             "🔗 Ссылки": {16, 17, 18},
             "📨 Репорты": {19, 20},
             "💰 Экономика": {22},
+            "🎉 Праздники": {23},
+            "⚙️ Управление группой": {24, 25, 26},
         }
         grouped = {name: [] for name in categories}
         for command_id, (title, trigger, default_rank) in COMMANDS.items():
@@ -1425,6 +1443,7 @@ async def main():
             await message.answer("🚫 Найдена запрещённая ссылка, но бан не выполнен. Проверь права бота.")
 
     asyncio.create_task(expiry_worker(bot))
+    asyncio.create_task(holiday_scheduler(bot, Session))
     try:
         await dp.start_polling(bot)
     finally:
